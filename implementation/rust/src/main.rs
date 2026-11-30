@@ -201,6 +201,19 @@ async fn validate_contract_rows(
     })
 }
 
+// TEST 4 CONCORRENZA //
+// Simula un'attesa di I/O (es. chiamata a un servizio esterno) senza DB e senza CPU:
+// il task viene sospeso dal runtime Tokio e il thread resta libero per altre richieste.
+#[derive(Serialize)]
+struct Waited {
+    waited_ms: u64,
+}
+
+async fn simulated_io(Path(ms): Path<u64>) -> Json<Waited> {
+    tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+    Json(Waited { waited_ms: ms })
+}
+
 #[tokio::main]
 async fn main() {
     let database_url = std::env::var("DATABASE_URL")
@@ -218,6 +231,7 @@ async fn main() {
                            .route("/reports/revenue-by-branch", get(revenue_by_branch))
                            .route("/reports/contract-rows-detailed", get(contract_rows_detailed))
                            .route("/contract-rows/validate", post(validate_contract_rows))
+                           .route("/concurrency/wait/{ms}", get(simulated_io))
                            .with_state(pool);
     let listener = tokio::net::TcpListener::bind("0.0.0.0:3000").await.unwrap();
     axum::serve(listener, app).await.unwrap();

@@ -1,5 +1,6 @@
 import Fastify from 'fastify';
 import pg from 'pg';
+import { setTimeout as sleep } from 'node:timers/promises';
 
 const { Pool } = pg;
 
@@ -102,6 +103,14 @@ fastify.post('/contract-rows/validate', async (request, reply) => {
     (r) => r.item_id > 0 && r.quantity > 0 && Number(r.price) >= 0
   ).length;
   return { received, valid, invalid: received - valid };
+});
+
+// Test 4 (concorrenza): simula un'attesa di I/O senza DB né CPU. L'await su un timer non
+// blocca l'event loop: la richiesta resta in sospeso e il thread serve le altre.
+fastify.get('/concurrency/wait/:ms', async (request, reply) => {
+  const ms = Number(request.params.ms);
+  await sleep(ms);
+  return { waited_ms: ms };
 });
 
 fastify.listen({ port: 8080, host: '0.0.0.0' }, (err) => {

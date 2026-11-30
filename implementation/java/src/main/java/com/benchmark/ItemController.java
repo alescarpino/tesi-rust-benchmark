@@ -131,4 +131,13 @@ public class ItemController {
                 .count();
         return ResponseEntity.ok(new ValidateRowsResponse(received, valid, received - valid));
     }
+
+    // Test 4 (concorrenza): simula un'attesa di I/O senza DB né CPU. Thread.sleep è voluto:
+    // è l'equivalente di una chiamata JDBC/HTTP sincrona, e con Tomcat di default (max 200
+    // thread) ogni richiesta in attesa tiene occupato un thread per tutta la durata.
+    @GetMapping("/concurrency/wait/{ms}")
+    public ResponseEntity<Waited> simulatedIo(@PathVariable long ms) throws InterruptedException {
+        Thread.sleep(ms);
+        return ResponseEntity.ok(new Waited(ms));
+    }
 }

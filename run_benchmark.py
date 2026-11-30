@@ -22,7 +22,9 @@ def parse_args():
     parser.add_argument("--container", required=True, help="nome del container Docker del backend da campionare")
     parser.add_argument("--db-container", default="tesi-benchmark-db-1", help="nome del container Postgres da campionare (default: tesi-benchmark-db-1)")
     parser.add_argument("--port", required=True, type=int, help="porta host su cui il backend risponde")
-    parser.add_argument("--vus", required=True, type=int, help="numero di utenti virtuali k6 per questo run")
+    load = parser.add_mutually_exclusive_group(required=True)
+    load.add_argument("--vus", type=int, help="numero di utenti virtuali k6 per questo run (modello chiuso, Test 1-3)")
+    load.add_argument("--rate", type=int, help="richieste/s fisse da inviare (modello aperto, Test 4): passato a k6 come RATE, senza --vus")
     parser.add_argument("--test", required=True, help='es. "test1_crud", "test2_heavy_query" — determina anche il nome del CSV in results/raw/')
     parser.add_argument("--script", default=None, help='path allo script k6 da eseguire; default: "{test}/k6.script.js". Usarlo quando più varianti di un test condividono la stessa cartella (es. test3_json/k6.get.js, test3_json/k6.post.js)')
     return parser.parse_args()
@@ -42,11 +44,14 @@ def parse_mem_mib(mem_usage: str) -> float:
     return value * 1024 if unit.startswith("G") else value
 
 
-def next_run_id(results_csv: str, language: str, test: str) -> int:
+def next_run_id(results_csv: str, language: str, test: str, rate=None) -> int:
     if not os.path.exists(results_csv):
         return 1
     with open(results_csv, newline="") as f:
         rows = [r for r in csv.DictReader(f) if r["language"] == language and r["test"] == test]
+    # nel Test 4 la numerazione riparte per ogni livello di carico
+    if rate is not None:
+        rows = [r for r in rows if r.get("target_rate") == str(rate)]
     return len(rows) + 1
 
 
@@ -67,12 +72,15 @@ def main():
 
     try:
         # lancia k6 in primo piano, 
+        # con --rate NON si passa --vus: il flag da riga di comando sovrascriverebbe lo
+        # scenario constant-arrival-rate dello script, riportandolo a un modello chiuso
+        load_args = ["-e", f"RATE={args.rate}"] if args.rate is not None else ["--vus", str(args.vus)]
         start_ts = now_iso()
         subprocess.run(
             [
                 "k6", "run", k6_script,
                 "-e", f"BASE_URL={base_url}",
-                "--vus", str(args.vus),
+                *load_args,
                 f"--summary-export={K6_SUMMARY_JSON}",
             ],
             check=True,
@@ -95,6 +103,12 @@ def main():
     passes = m["checks"]["passes"]
     fails = m["checks"]["fails"]
     checks_pct = 100 * passes / (passes + fails) if (passes + fails) else 0.0
+    # metriche utili nel modello aperto: richieste fallite e iterazioni che k6 non è
+    # riuscito a far partire (né il server né k6 hanno tenuto il ritmo richiesto)
+    failed_pct = 100 * m["http_req_failed"]["value"]
+    dropped = m.get("dropped_iterations", {}).get("count", 0)
+    # VU attivi al picco (≈ richieste in volo), non quelli solo preallocati (vus_max)
+    max_vus = m.get("vus", {}).get("max", args.vus)
 
     # 5. legge le metriche di sistema (backend E db)
     cpu_values, mem_values = [], []
@@ -117,31 +131,41 @@ def main():
     # 6. accoda la riga al CSV dei risultati 
     os.makedirs(os.path.dirname(results_csv), exist_ok=True)
     is_new_file = not os.path.exists(results_csv)
-    run_id = next_run_id(results_csv, language, test_name)
+    run_id = next_run_id(results_csv, language, test_name, args.rate)
+
+    header = [
+        "language", "test", "run_id", "timestamp", "vus",
+        "avg_ms", "p90_ms", "p95_ms", "p99_ms",
+        "req_per_s", "checks_pct", "cpu_avg_pct", "mem_avg_mib",
+        "db_cpu_avg_pct", "db_mem_avg_mib",
+        "samples_in_window",
+    ]
+    row = [
+        language, test_name, run_id, start_ts, max_vus,
+        round(avg_ms, 3), round(p90_ms, 3), round(p95_ms, 3),
+        round(p99_ms, 3) if p99_ms != "" else "",
+        round(req_per_s, 3), round(checks_pct, 2),
+        round(cpu_avg, 3), round(mem_avg, 3),
+        round(db_cpu_avg, 3), round(db_mem_avg, 3),
+        len(cpu_values),
+    ]
+    # colonne extra solo per i test a modello aperto: i CSV dei Test 1-3 restano invariati
+    if args.rate is not None:
+        header += ["target_rate", "dropped_iterations", "failed_pct"]
+        row += [args.rate, dropped, round(failed_pct, 3)]
 
     with open(results_csv, "a", newline="") as f:
         writer = csv.writer(f)
         if is_new_file:
-            writer.writerow([
-                "language", "test", "run_id", "timestamp", "vus",
-                "avg_ms", "p90_ms", "p95_ms", "p99_ms",
-                "req_per_s", "checks_pct", "cpu_avg_pct", "mem_avg_mib",
-                "db_cpu_avg_pct", "db_mem_avg_mib",
-                "samples_in_window",
-            ])
-        writer.writerow([
-            language, test_name, run_id, start_ts, args.vus,
-            round(avg_ms, 3), round(p90_ms, 3), round(p95_ms, 3),
-            round(p99_ms, 3) if p99_ms != "" else "",
-            round(req_per_s, 3), round(checks_pct, 2),
-            round(cpu_avg, 3), round(mem_avg, 3),
-            round(db_cpu_avg, 3), round(db_mem_avg, 3),
-            len(cpu_values),
-        ])
+            writer.writerow(header)
+        writer.writerow(row)
 
-    print(f"Run #{run_id} ({language}, vus={args.vus}) salvato in {results_csv}")
+    load_desc = f"rate={args.rate} req/s" if args.rate is not None else f"vus={args.vus}"
+    print(f"Run #{run_id} ({language}, {load_desc}) salvato in {results_csv}")
     print(f"  latenza: avg={avg_ms:.2f}ms p90={p90_ms:.2f}ms p95={p95_ms:.2f}ms")
     print(f"  throughput={req_per_s:.2f} req/s   checks={checks_pct:.1f}%")
+    if args.rate is not None:
+        print(f"  richiesti={args.rate} req/s   dropped={dropped}   falliti={failed_pct:.2f}%   vus_attivi_max={max_vus}")
     print(f"  backend: cpu_avg={cpu_avg:.2f}%   mem_avg={mem_avg:.2f}MiB")
     print(f"  db:      cpu_avg={db_cpu_avg:.2f}%   mem_avg={db_mem_avg:.2f}MiB   ({len(cpu_values)} campioni nella finestra)")
 
