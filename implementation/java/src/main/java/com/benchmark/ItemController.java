@@ -140,4 +140,28 @@ public class ItemController {
         Thread.sleep(ms);
         return ResponseEntity.ok(new Waited(ms));
     }
+
+    // Test 5 (calcolo puro): il calcolo gira direttamente sul thread di Tomcat che gestisce la
+    // richiesta, che è il comportamento standard di Spring per un lavoro CPU-bound (equivalente
+    // allo spawn_blocking di Rust: il calcolo non blocca le altre richieste, ognuna ha il suo thread).
+    private static final int MAX_QUOTE_LINES = 2_000_000; // per non sforare i 512 MB del container
+    private static final int MAX_FANNKUCH_N = 12;
+
+    // Test 5a: preventivo di noleggio su n righe
+    @GetMapping("/compute/quote/{n}")
+    public ResponseEntity<Quote> rentalQuote(@PathVariable int n) {
+        if (n < 0 || n > MAX_QUOTE_LINES) {
+            return ResponseEntity.badRequest().build();
+        }
+        return ResponseEntity.ok(CpuWork.computeQuote(n));
+    }
+
+    // Test 5b: fannkuch-redux su permutazioni di n elementi
+    @GetMapping("/compute/fannkuch/{n}")
+    public ResponseEntity<FannkuchResult> fannkuchRedux(@PathVariable int n) {
+        if (n < 1 || n > MAX_FANNKUCH_N) {
+            return ResponseEntity.badRequest().build();
+        }
+        return ResponseEntity.ok(CpuWork.fannkuch(n));
+    }
 }

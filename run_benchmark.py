@@ -27,6 +27,7 @@ def parse_args():
     load.add_argument("--rate", type=int, help="richieste/s fisse da inviare (modello aperto, Test 4): passato a k6 come RATE, senza --vus")
     parser.add_argument("--test", required=True, help='es. "test1_crud", "test2_heavy_query" — determina anche il nome del CSV in results/raw/')
     parser.add_argument("--script", default=None, help='path allo script k6 da eseguire; default: "{test}/k6.script.js". Usarlo quando più varianti di un test condividono la stessa cartella (es. test3_json/k6.get.js, test3_json/k6.post.js)')
+    parser.add_argument("--k6-env", action="append", default=[], metavar="CHIAVE=VALORE", help='variabile extra passata a k6 con -e, ripetibile (es. --k6-env N=1000000 per il Test 5); viene salvata nella colonna k6_env del CSV')
     return parser.parse_args()
 
 
@@ -44,7 +45,7 @@ def parse_mem_mib(mem_usage: str) -> float:
     return value * 1024 if unit.startswith("G") else value
 
 
-def next_run_id(results_csv: str, language: str, test: str, rate=None) -> int:
+def next_run_id(results_csv: str, language: str, test: str, rate=None, k6_env="") -> int:
     if not os.path.exists(results_csv):
         return 1
     with open(results_csv, newline="") as f:
@@ -52,6 +53,9 @@ def next_run_id(results_csv: str, language: str, test: str, rate=None) -> int:
     # nel Test 4 la numerazione riparte per ogni livello di carico
     if rate is not None:
         rows = [r for r in rows if r.get("target_rate") == str(rate)]
+    # nel Test 5 riparte anche per ogni combinazione di parametri (es. N=1000000)
+    if k6_env:
+        rows = [r for r in rows if r.get("k6_env") == k6_env]
     return len(rows) + 1
 
 
@@ -75,12 +79,14 @@ def main():
         # con --rate NON si passa --vus: il flag da riga di comando sovrascriverebbe lo
         # scenario constant-arrival-rate dello script, riportandolo a un modello chiuso
         load_args = ["-e", f"RATE={args.rate}"] if args.rate is not None else ["--vus", str(args.vus)]
+        extra_env = [arg for kv in args.k6_env for arg in ("-e", kv)]
         start_ts = now_iso()
         subprocess.run(
             [
                 "k6", "run", k6_script,
                 "-e", f"BASE_URL={base_url}",
                 *load_args,
+                *extra_env,
                 f"--summary-export={K6_SUMMARY_JSON}",
             ],
             check=True,
@@ -131,7 +137,8 @@ def main():
     # 6. accoda la riga al CSV dei risultati 
     os.makedirs(os.path.dirname(results_csv), exist_ok=True)
     is_new_file = not os.path.exists(results_csv)
-    run_id = next_run_id(results_csv, language, test_name, args.rate)
+    k6_env = " ".join(args.k6_env)
+    run_id = next_run_id(results_csv, language, test_name, args.rate, k6_env)
 
     header = [
         "language", "test", "run_id", "timestamp", "vus",
@@ -153,6 +160,10 @@ def main():
     if args.rate is not None:
         header += ["target_rate", "dropped_iterations", "failed_pct"]
         row += [args.rate, dropped, round(failed_pct, 3)]
+    # parametri extra (Test 5): colonna presente solo nei CSV dei test che li usano
+    if k6_env:
+        header += ["k6_env"]
+        row += [k6_env]
 
     with open(results_csv, "a", newline="") as f:
         writer = csv.writer(f)

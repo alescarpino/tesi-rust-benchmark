@@ -113,6 +113,154 @@ fastify.get('/concurrency/wait/:ms', async (request, reply) => {
   return { waited_ms: ms };
 });
 
+// Test 5 (calcolo puro): stessi algoritmi di Rust e Java, riportati riga per riga. Nessuna
+// libreria e solo interi: tutti i valori restano sotto 2^53, quindi i number di JavaScript li
+// rappresentano esattamente e i checksum dei tre backend devono coincidere.
+// Il calcolo gira sull'unico thread dell'event loop, che è il comportamento standard di Node:
+// finché una richiesta calcola, tutte le altre restano in attesa.
+const MAX_QUOTE_LINES = 2_000_000; // per non sforare i 512 MB del container
+const MAX_FANNKUCH_N = 12;
+
+// ---- Test 5a: preventivo di noleggio ----
+
+// generatore "minimal standard" (Park-Miller): stesso seme, stessa sequenza in tutti i linguaggi
+function createLcg(seed) {
+  let state = seed;
+  return () => {
+    state = (state * 48271) % 2147483647;
+    return state;
+  };
+}
+
+// sconto a scaglioni sulla durata, più un extra per i noleggi di 3 o più mezzi
+function discountPct(days, quantity) {
+  let byDays;
+  if (days >= 30) {
+    byDays = 15;
+  } else if (days >= 14) {
+    byDays = 10;
+  } else if (days >= 7) {
+    byDays = 5;
+  } else {
+    byDays = 0;
+  }
+  const byQuantity = quantity >= 3 ? 3 : 0;
+  return byDays + byQuantity;
+}
+
+function computeQuote(n) {
+  // 1. "carica" le righe del preventivo, come se arrivassero dal DB
+  const next = createLcg(42);
+  const lines = new Array(n);
+  for (let i = 0; i < n; i++) {
+    const dailyRateCents = 5_000 + (next() % 95_001);
+    const days = 1 + (next() % 60);
+    const quantity = 1 + (next() % 5);
+    lines[i] = { dailyRateCents, days, quantity };
+  }
+
+  // 2. calcola imponibile, sconto, IVA e totale di ogni riga (arrotondamento al centesimo);
+  // Math.floor sostituisce la divisione intera di Rust e Java (i valori sono tutti positivi)
+  let totalCents = 0;
+  let discountedLines = 0;
+  let checksum = 0;
+  for (const line of lines) {
+    const gross = line.dailyRateCents * line.days * line.quantity;
+    const pct = discountPct(line.days, line.quantity);
+    if (pct > 0) {
+      discountedLines++;
+    }
+    const discount = Math.floor((gross * pct + 50) / 100);
+    const net = gross - discount;
+    const vat = Math.floor((net * 22 + 50) / 100);
+    const lineTotal = net + vat;
+
+    totalCents += lineTotal;
+    checksum = (checksum * 31 + lineTotal) % 1_000_000_007;
+  }
+
+  return { lines: n, discounted_lines: discountedLines, total_cents: totalCents, checksum };
+}
+
+// ---- Test 5b: fannkuch-redux (versione semplice a singolo thread) ----
+// Int32Array è l'equivalente JavaScript degli array di interi a dimensione fissa di Rust e Java
+
+function fannkuch(n) {
+  const perm1 = new Int32Array(n); // permutazione corrente
+  for (let i = 0; i < n; i++) {
+    perm1[i] = i;
+  }
+  const perm = new Int32Array(n); // copia su cui si fanno i flip
+  const count = new Int32Array(n); // contatori per generare la permutazione successiva
+  let maxFlips = 0;
+  let checksum = 0;
+  let permCount = 0;
+  let r = n;
+
+  while (true) {
+    while (r !== 1) {
+      count[r - 1] = r;
+      r--;
+    }
+
+    // conta i flip della permutazione corrente
+    perm.set(perm1);
+    let flips = 0;
+    let k = perm[0];
+    while (k !== 0) {
+      let i = 0;
+      let j = k;
+      while (i < j) {
+        const tmp = perm[i];
+        perm[i] = perm[j];
+        perm[j] = tmp;
+        i++;
+        j--;
+      }
+      flips++;
+      k = perm[0];
+    }
+    if (flips > maxFlips) {
+      maxFlips = flips;
+    }
+    checksum += permCount % 2 === 0 ? flips : -flips;
+
+    // genera la permutazione successiva (rotazione dei primi r+1 elementi)
+    while (true) {
+      if (r === n) {
+        return { n, checksum, max_flips: maxFlips };
+      }
+      const perm0 = perm1[0];
+      for (let i = 0; i < r; i++) {
+        perm1[i] = perm1[i + 1];
+      }
+      perm1[r] = perm0;
+      count[r]--;
+      if (count[r] > 0) {
+        break;
+      }
+      r++;
+    }
+    permCount++;
+  }
+}
+
+fastify.get('/compute/quote/:n', async (request, reply) => {
+  const n = Number(request.params.n);
+  if (!Number.isInteger(n) || n < 0 || n > MAX_QUOTE_LINES) {
+    return reply.code(400).send();
+  }
+  return computeQuote(n);
+});
+
+fastify.get('/compute/fannkuch/:n', async (request, reply) => {
+  const n = Number(request.params.n);
+  if (!Number.isInteger(n) || n < 1 || n > MAX_FANNKUCH_N) {
+    return reply.code(400).send();
+  }
+  return fannkuch(n);
+});
+
 fastify.listen({ port: 8080, host: '0.0.0.0' }, (err) => {
   if (err) {
     console.error(err);
