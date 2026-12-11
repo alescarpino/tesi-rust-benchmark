@@ -74,6 +74,8 @@ def main():
     metrics_proc = subprocess.Popen(["bash", METRICS_SCRIPT, args.container, args.db_container])
     time.sleep(1)  # margine perché il loop scriva almeno l'header prima che parta k6
 
+    if os.path.exists(K6_SUMMARY_JSON):
+        os.remove(K6_SUMMARY_JSON)  # evita di leggere il summary di un run precedente
     try:
         # lancia k6 in primo piano, 
         # con --rate NON si passa --vus: il flag da riga di comando sovrascriverebbe lo
@@ -81,23 +83,29 @@ def main():
         load_args = ["-e", f"RATE={args.rate}"] if args.rate is not None else ["--vus", str(args.vus)]
         extra_env = [arg for kv in args.k6_env for arg in ("-e", kv)]
         start_ts = now_iso()
-        subprocess.run(
+        # niente check=True: un backend saturo può far uscire k6 con errore, ma il run va
+        # registrato lo stesso (failed_pct alta) e non deve interrompere l'intera serie
+        k6_proc = subprocess.run(
             [
                 "k6", "run", k6_script,
+                "--log-output=none",  # niente un WARN per ogni richiesta in timeout
                 "-e", f"BASE_URL={base_url}",
                 *load_args,
                 *extra_env,
                 f"--summary-export={K6_SUMMARY_JSON}",
             ],
-            check=True,
         )
         end_ts = now_iso()
+        if k6_proc.returncode != 0:
+            print(f"ATTENZIONE: k6 è uscito con codice {k6_proc.returncode}, provo a registrare il run")
     finally:
         # ferma il campionamento metriche
         metrics_proc.terminate()
         metrics_proc.wait()
 
     # 4. legge i risultati di k6
+    if not os.path.exists(K6_SUMMARY_JSON):
+        raise SystemExit("k6 non ha prodotto il summary: run non registrato")
     with open(K6_SUMMARY_JSON) as f:
         summary = json.load(f)
     m = summary["metrics"]

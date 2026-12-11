@@ -81,6 +81,20 @@ wait_idle() {
   echo "ATTENZIONE: $container non è tornato a riposo, si prosegue comunque"
 }
 
+# vero (exit 0) se TUTTI i run di questo linguaggio/rate hanno più del 50% di richieste fallite
+collapsed() {
+  python3 - "$1" "$2" "$3" "$4" <<'PY'
+import csv, sys
+csv_test, lang, rate, n = sys.argv[1:]
+try:
+    rows = [r for r in csv.DictReader(open(f"results/raw/{csv_test}.csv"))
+            if r["language"] == lang and r["target_rate"] == rate and r["k6_env"] == f"N={n}"]
+except FileNotFoundError:
+    rows = []
+sys.exit(0 if rows and all(float(r["failed_pct"]) > 50 for r in rows) else 1)
+PY
+}
+
 for test in $TESTS; do
   script="test5_compute/k6.${test}.js"
   for lang in $LANGS; do
@@ -91,14 +105,14 @@ for test in $TESTS; do
       csv_test=$(csv_name_for "$test" "$phase")
 
       echo "=== warm-up $test $lang (N=$n, $WARMUP, non registrato) ==="
-      k6 run -q --vus 1 --duration "$WARMUP" -e BASE_URL="http://localhost:$port" -e N="$n" "$script" > /dev/null
+      k6 run -q --vus 1 --duration "$WARMUP" -e BASE_URL="http://localhost:$port" -e N="$n" "$script" > /dev/null || echo "ATTENZIONE: warm-up fallito, si prosegue"
       wait_idle "$container"
 
       if [ "$phase" = "single" ]; then
         for i in $(seq 1 "$REPS"); do
           echo "=== $test single $lang N=$n run $i/$REPS ==="
           python3 run_benchmark.py --language "$lang" --container "$container" --port "$port" \
-            --vus 1 --test "$csv_test" --script "$script" --k6-env "N=$n"
+            --vus 1 --test "$csv_test" --script "$script" --k6-env "N=$n" || echo "ATTENZIONE: run fallito, si prosegue"
           wait_idle "$container"
         done
       else
@@ -106,9 +120,13 @@ for test in $TESTS; do
           for i in $(seq 1 "$REPS"); do
             echo "=== $test load $lang N=$n rate=$rate req/s run $i/$REPS ==="
             python3 run_benchmark.py --language "$lang" --container "$container" --port "$port" \
-              --rate "$rate" --test "$csv_test" --script "$script" --k6-env "N=$n"
+              --rate "$rate" --test "$csv_test" --script "$script" --k6-env "N=$n" || echo "ATTENZIONE: run fallito, si prosegue"
             wait_idle "$container"
           done
+          if collapsed "$csv_test" "$lang" "$rate" "$n"; then
+            echo "=== $lang è collassato a $rate req/s (tutti i run >50% falliti): salto i rate più alti ==="
+            break
+          fi
         done
       fi
     done
