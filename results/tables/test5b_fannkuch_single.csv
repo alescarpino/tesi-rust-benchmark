@@ -1,0 +1,4 @@
+linguaggio,n run,avg ms (media),dev.std,mediana,p95 ms,req/s,CPU %,memoria MiB,rispetto a Rust
+Rust,5,179.3,0.54,179.3,202.7,5.6,100,25,1.00x
+Java,5,187.8,0.50,187.6,213.7,5.3,100,220,1.05x
+Node.js,5,224.5,1.06,224.5,250.9,4.4,100,33,1.25x

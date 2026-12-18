@@ -1,0 +1,4 @@
+linguaggio,VU,n run,avg ms (media),avg ms (dev.std),avg ms (mediana),p95 ms,p99 ms,req/s,CPU %,memoria MiB
+Rust,20,12,7.42,0.75,7.39,16.3,26.0,19.8,2.4,33.6
+Java,20,11,13.93,14.86,10.07,34.5,145.0,19.7,6.8,171.8
+Node.js,20,11,7.84,0.72,8.17,18.0,34.5,19.8,3.4,39.8

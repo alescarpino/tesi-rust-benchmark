@@ -1,0 +1,7 @@
+test,linguaggio,ultimo rate sano (req/s),primo rate saturo (req/s),max req/s serviti
+Test 5a - Preventivo,Rust,200,400,382
+Test 5a - Preventivo,Java,200,400,223
+Test 5a - Preventivo,Node.js,15,20,17
+Test 5b - Fannkuch-redux,Rust,40,50,41
+Test 5b - Fannkuch-redux,Java,30,40,34
+Test 5b - Fannkuch-redux,Node.js,40,50,47
